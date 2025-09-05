@@ -482,151 +482,170 @@ namespace Reqnroll.Infrastructure
             await HandleBlockSwitchAsync(stepInstance.StepDefinitionType.ToScenarioBlock());
 
             _testTracer.TraceStep(stepInstance, true);
-
             bool isStepSkippedBecauseOfPreviousErrors = contextManager.ScenarioContext.ScenarioExecutionStatus != ScenarioExecutionStatus.OK;
             var stepStatus = isStepSkippedBecauseOfPreviousErrors ? ScenarioExecutionStatus.Skipped : ScenarioExecutionStatus.OK;
-            Exception stepException = null;
 
-            bool onStepStartHookExecuted = false;
-
-            async Task HandleStepExecutionExceptions(Func<Task> action, bool reThrow = true)
+            var executionContext = new StepExecutionContext { stepStatus = stepStatus };
+            var executionState = new StepExecStateMachineState(contextManager, stepInstance, executionContext);
+            var stepExecutionStateMachine = new StepExecutionStateMachine(executionState);
+            stepExecutionStateMachine.OnFindingBindingMatchAsync = async (state) =>
             {
+                Trigger result = Trigger.MatchFound;
                 try
-                {
-                    await action();
-                }
-                catch (MissingStepDefinitionException)
-                {
-                    stepStatus = ScenarioExecutionStatus.UndefinedStep;
-                }
-                catch (PendingStepException pendingStepException)
-                {
-                    stepStatus = ScenarioExecutionStatus.StepDefinitionPending;
-                    stepException = pendingStepException;
-                }
-                catch (BindingException bindingException)
-                {
-                    stepStatus = ScenarioExecutionStatus.BindingError;
-                    stepException = bindingException;
-                }
-                catch (Exception ex)
-                {
-                    stepStatus = GetStatusFromException(ex);
-                    stepException = ex;
-                    // we only throw the exception in this branch to keep the original behavior, but maybe this should be done in the others too
-                    if (reThrow && _reqnrollConfiguration.StopAtFirstError)
-                        throw;
-                }
-            }
-
-            Task HandleStepExecutionExceptionsIf(bool condition, Func<Task> action, bool reThrow = true)
-            {
-                if (!condition)
-                    return Task.CompletedTask;
-                return HandleStepExecutionExceptions(action, reThrow);
-            }
-
-            BindingMatch match = null;
-            object[] arguments = null;
-            List<BindingMatch> candidatingMatches = null;
-            var durationHolder = new DurationHolder();
-
-            // 1. Find matching step
-            await HandleStepExecutionExceptions(
-                () =>
                 {
                     // GetStepMatch might throw
                     // - BindingException when the binding registry is invalid, e.g. because of an invalid regex
                     // - MissingStepDefinitionException when step is undefined
-                    match = GetStepMatch(stepInstance, out candidatingMatches);
-                    contextManager.StepContext.StepInfo.BindingMatch = match;
+                    state.StepExecutionContext.match = GetStepMatch(stepInstance, out state.StepExecutionContext.candidatingMatches);
+                    contextManager.StepContext.StepInfo.BindingMatch = state.StepExecutionContext.match;
                     contextManager.StepContext.StepInfo.StepInstance = stepInstance;
-                    return Task.CompletedTask;
-                }, reThrow: false);
-
-            try
+                }
+                catch (Exception e) when (e is MissingStepDefinitionException || e is BindingException)
+                {
+                    state.StepExecutionContext.stepStatus = e is MissingStepDefinitionException
+                        ? ScenarioExecutionStatus.UndefinedStep
+                        : ScenarioExecutionStatus.BindingError;
+                    state.StepExecutionContext.stepException = e;
+                    result = Trigger.MatchNotFound;
+                }
+                await stepExecutionStateMachine.FireAsync(result);
+            };
+            stepExecutionStateMachine.OnCalculatingArgumentsAsync = async (state) =>
             {
-                // 2. Calculate invoke arguments
-                await HandleStepExecutionExceptionsIf(
-                    stepStatus == ScenarioExecutionStatus.OK,
-                    async () =>
-                    {
-                        // GetExecuteArgumentsAsync might throw
-                        // - BindingException when the step definition is invalid (e.g. too many parameters)
-                        // - BindingException when the invoked step argument transformation is invalid
-                        // - Any other exception (e.g. FormatException) when the step arguments cannot be converted
-                        arguments = await GetExecuteArgumentsAsync(match);
-                    });
+                Trigger resuit = Trigger.ArgumentsOK;
 
-                // 3. Handle obsolete step definitions
-                await HandleStepExecutionExceptionsIf(
-                    stepStatus == ScenarioExecutionStatus.OK,
-                    () =>
-                    {
-                        // _obsoleteStepHandler.Handle might throw
-                        // - BindingException when obsoleteBehavior is configured to "error"
-                        // - PendingStepException when obsoleteBehavior is configured to "pending"
-                        _obsoleteStepHandler.Handle(match);
-                        return Task.CompletedTask;
-                    });
-
-                // 4. Invoke BeforeStep hook
-                await HandleStepExecutionExceptionsIf(
-                    stepStatus == ScenarioExecutionStatus.OK,
-                    async () =>
-                    {
-                        // Both 'OnStepStartAsync' and 'ExecuteStepMatchAsync' can throw exceptions
-                        // if the related hook or step definition fails.
-                        onStepStartHookExecuted = true; // setting it before the call, because the call might throw an exception
-                        await OnStepStartAsync();
-                    });
-
-                // 5. Publish StepStartedEvent event
-                await HandleStepExecutionExceptions(
-                    async () =>
-                    {
-                        var stepStartedEvent = new StepStartedEvent(contextManager.FeatureContext, contextManager.ScenarioContext, contextManager.StepContext);
-                        await _testThreadExecutionEventPublisher.PublishEventAsync(stepStartedEvent);
-                    });
-
-                // 6. Invoke step logic (if possible)
-                if (stepStatus == ScenarioExecutionStatus.OK)
+                try
                 {
-                    // 6/A. Invoke step code
-                    await HandleStepExecutionExceptions(
-                        async () =>
-                        {
-                            await ExecuteStepMatchAsync(match, arguments, durationHolder);
-                        });
+                    state.StepExecutionContext.arguments = await GetExecuteArgumentsAsync(state.StepExecutionContext.match);
                 }
-                else if (stepStatus == ScenarioExecutionStatus.Skipped &&
-                         contextManager.StepContext.Status != ScenarioExecutionStatus.UndefinedStep)
+                catch (Exception e)
                 {
-                    // 6/B. Invoke skip handlers (if previous error was not undefined)
-                    await HandleStepExecutionExceptions(OnSkipStepAsync);
+                    state.StepExecutionContext.stepStatus = (e is BindingException) ? ScenarioExecutionStatus.BindingError : GetStatusFromException(e);
+                    state.StepExecutionContext.stepException = e;
+                    resuit = Trigger.ArgumentsFailed;
                 }
+                await stepExecutionStateMachine.FireAsync(resuit);
             }
-            finally
+                ;
+            stepExecutionStateMachine.OnHandlingObsoleteAsync = async (state) =>
+            {
+                Trigger result = Trigger.NotObsolete;
+                try
+                {
+                    // _obsoleteStepHandler.Handle might throw
+                    // - BindingException when obsoleteBehavior is configured to "error"
+                    // - PendingStepException when obsoleteBehavior is configured to "pending"
+                    _obsoleteStepHandler.Handle(state.StepExecutionContext.match);
+                }
+                catch (Exception e) when (e is PendingStepException || e is BindingException)
+                {
+                    state.StepExecutionContext.stepStatus = e is PendingStepException
+                        ? ScenarioExecutionStatus.StepDefinitionPending
+                        : ScenarioExecutionStatus.BindingError;
+                    state.StepExecutionContext.stepException = e;
+                    result = Trigger.Obsolete;
+                }
+                await stepExecutionStateMachine.FireAsync(result);
+            };
+            stepExecutionStateMachine.OnExecutingBeforeStepHookAsync = async (state) =>
+            {
+                try
+                {
+                    // Both 'OnStepStartAsync' and 'ExecuteStepMatchAsync' can throw exceptions
+                    // if the related hook or step definition fails.
+                    state.StepExecutionContext.onStepStartHookExecuted = true; // setting it before the call, because the call might throw an exception
+                    await OnStepStartAsync();
+                }
+                catch (Exception e)
+                {
+                    state.StepExecutionContext.stepStatus = (e is PendingStepException) ? ScenarioExecutionStatus.StepDefinitionPending : GetStatusFromException(e);
+                    state.StepExecutionContext.stepException = e;
+                }
+                await stepExecutionStateMachine.FireAsync(Trigger.BeforeStepHookExecuted);
+            };
+            stepExecutionStateMachine.OnFiringStepStartedEventAsync = async (state) =>
+            {
+                try
+                {
+                    var stepStartedEvent = new StepStartedEvent(state.ContextManager.FeatureContext, state.ContextManager.ScenarioContext, state.ContextManager.StepContext);
+                    await _testThreadExecutionEventPublisher.PublishEventAsync(stepStartedEvent);
+                }
+                catch (Exception e)
+                {
+                    state.StepExecutionContext.stepStatus = GetStatusFromException(e);
+                    state.StepExecutionContext.stepException = e;
+                }
+                await stepExecutionStateMachine.FireAsync(Trigger.StepStartedEventFired);
+            };
+            stepExecutionStateMachine.OnExecutingBindingAsync = async (state) =>
+            {
+                try
+                {
+                    await ExecuteStepMatchAsync(state.StepExecutionContext.match, state.StepExecutionContext.arguments, state.StepExecutionContext.durationHolder);
+                }
+                catch (Exception e)
+                {
+                    state.StepExecutionContext.stepStatus = GetStatusFromException(e);
+                    state.StepExecutionContext.stepException = e;
+                }
+                await stepExecutionStateMachine.FireAsync(Trigger.BindingExecuted);
+            };
+            stepExecutionStateMachine.OnExecutingSkipHandlersAsync = async (state) =>
+            {
+                try
+                {
+                    if (state.StepExecutionContext.stepStatus == ScenarioExecutionStatus.Skipped &&
+                                             state.ContextManager.StepContext.Status != ScenarioExecutionStatus.UndefinedStep)
+                    {
+                        // 6/B. Invoke skip handlers (if previous error was not undefined)
+                        await OnSkipStepAsync();
+                    }
+                }
+                catch (PendingStepException pendingStepException)
+                {
+                    state.StepExecutionContext.stepStatus = ScenarioExecutionStatus.StepDefinitionPending;
+                    state.StepExecutionContext.stepException = pendingStepException;
+                }
+                catch (Exception e)
+                {
+                    state.StepExecutionContext.stepStatus = GetStatusFromException(e);
+                    state.StepExecutionContext.stepException = e;
+                }
+                await stepExecutionStateMachine.FireAsync(Trigger.SkipHandlersExecuted);
+            };
+            stepExecutionStateMachine.OnTracingStepStatusAsync = async (state) =>
             {
                 // 7. Trace result & set scenario execution status
-                TraceStepExecutionResult(stepStatus, stepException, durationHolder.Duration, match, arguments, isStepSkippedBecauseOfPreviousErrors, stepInstance, candidatingMatches);
-                if (stepStatus != ScenarioExecutionStatus.OK)
-                    UpdateStatusOnStepFailure(stepStatus, stepException);
+                TraceStepExecutionResult(state.StepExecutionContext.stepStatus, state.StepExecutionContext.stepException, state.StepExecutionContext.durationHolder.Duration, state.StepExecutionContext.match, state.StepExecutionContext.arguments, isStepSkippedBecauseOfPreviousErrors, state.StepInstance, state.StepExecutionContext.candidatingMatches);
+                if (state.StepExecutionContext.stepStatus != ScenarioExecutionStatus.OK)
+                    UpdateStatusOnStepFailure(state.StepExecutionContext.stepStatus, state.StepExecutionContext.stepException);
 
+                await stepExecutionStateMachine.FireAsync(Trigger.StepStatusTraced);
+            };
+            stepExecutionStateMachine.OnFiringStepFinishedEventAsync = async (state) =>
+            {
                 // 8. Publish StepFinishedEvent event
-                var stepFinishedEvent = new StepFinishedEvent(contextManager.FeatureContext, contextManager.ScenarioContext, contextManager.StepContext);
+                var stepFinishedEvent = new StepFinishedEvent(state.ContextManager.FeatureContext, state.ContextManager.ScenarioContext, state.ContextManager.StepContext);
                 await _testThreadExecutionEventPublisher.PublishEventAsync(stepFinishedEvent);
 
+                await stepExecutionStateMachine.FireAsync(Trigger.StepFinishedEventFired);
+            };
+            stepExecutionStateMachine.OnExecutingAfterStepHookAsync = async (state) =>
+            {
                 // 9. Invoke AfterStep hook
-                if (onStepStartHookExecuted)
-                {
-                    // We need to have this call after the 'UpdateStatusOnStepFailure' above, because otherwise
-                    // after step hooks cannot handle step errors.
-                    // The 'OnStepEndAsync' call might throw an exception if the related after step hook fails,
-                    // but we can let the exception propagate to the caller.
-                    await OnStepEndAsync();
-                }
-            }
+                // We need to have this call after the 'UpdateStatusOnStepFailure' above, because otherwise
+                // after step hooks cannot handle step errors.
+                // The 'OnStepEndAsync' call might throw an exception if the related after step hook fails,
+                // but we can let the exception propagate to the caller.
+                await OnStepEndAsync();
+
+                await stepExecutionStateMachine.FireAsync(Trigger.AfterStepHookExecuted);
+            };
+
+
+            await stepExecutionStateMachine.FireAsync(Trigger.Initialized);
+
+
         }
 
         private void TraceStepExecutionResult(
