@@ -35,6 +35,7 @@ public enum Trigger
     Obsolete,
     StepStartedEventFired,
     BeforeStepHookExecuted,
+    BeforeStepHookException,
     BindingExecuted,
     SkipHandlersExecuted,
     StepStatusTraced,
@@ -50,6 +51,7 @@ public class StepExecutionContext
     public object[] arguments = null;
     public List<BindingMatch> candidatingMatches = null;
     public DurationHolder durationHolder = new DurationHolder();
+    public bool SuppressRethrowOfException = false;
 }
 
 public class StepExecStateMachineState(IContextManager contextManager, StepInstance stepInstance, StepExecutionContext stepExecutionContext)
@@ -76,7 +78,7 @@ public class StepExecutionStateMachine
                 // This is the * entry; OnEntryFromAsync is not needed for the initial trigger.
                 ;
         _machine.Configure(State.FindingMatchingStepBinding)
-                .Permit(Trigger.MatchFound, State.CalculatingArguments)
+                .PermitDynamic(Trigger.MatchFound, () => (context.StepExecutionContext.stepStatus != ScenarioExecutionStatus.OK) ? State.FiringStepStartedEvent : State.CalculatingArguments)
                 .Permit(Trigger.MatchNotFound, State.FiringStepStartedEvent)
                 .OnEntryAsync(async () => await OnFindingBindingMatchAsync(_context));
         ;
@@ -94,6 +96,7 @@ public class StepExecutionStateMachine
             ;
 
         _machine.Configure(State.ExecutingBeforeStepHook)
+            .Permit(Trigger.BeforeStepHookException, State.TracingStepStatus)
             .Permit(Trigger.BeforeStepHookExecuted, State.FiringStepStartedEvent)
             .OnEntryAsync(async () => await OnExecutingBeforeStepHookAsync(_context))
             ;
@@ -123,7 +126,7 @@ public class StepExecutionStateMachine
 
         _machine.Configure(State.FiringStepFinishedEvent)
             .PermitDynamic(Trigger.StepFinishedEventFired, () =>
-            (_context.StepExecutionContext.onStepStartHookExecuted) 
+            (_context.StepExecutionContext.onStepStartHookExecuted)
             ? State.ExecutingAfterStepHook
             : State.End)
             .OnEntryAsync(async () => await OnFiringStepFinishedEventAsync(_context))
@@ -131,7 +134,7 @@ public class StepExecutionStateMachine
 
         _machine.Configure(State.ExecutingAfterStepHook)
             .Permit(Trigger.AfterStepHookExecuted, State.End)
-            .OnEntryAsync( async () => await OnExecutingAfterStepHookAsync(_context))
+            .OnEntryAsync(async () => await OnExecutingAfterStepHookAsync(_context))
             ;
     }
 

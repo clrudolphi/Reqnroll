@@ -506,6 +506,7 @@ namespace Reqnroll.Infrastructure
                         ? ScenarioExecutionStatus.UndefinedStep
                         : ScenarioExecutionStatus.BindingError;
                     state.StepExecutionContext.stepException = e;
+                    state.StepExecutionContext.SuppressRethrowOfException = true;
                     result = Trigger.MatchNotFound;
                 }
                 await stepExecutionStateMachine.FireAsync(result);
@@ -537,11 +538,12 @@ namespace Reqnroll.Infrastructure
                     // - PendingStepException when obsoleteBehavior is configured to "pending"
                     _obsoleteStepHandler.Handle(state.StepExecutionContext.match);
                 }
-                catch (Exception e) when (e is PendingStepException || e is BindingException)
+                catch (Exception e) 
                 {
                     state.StepExecutionContext.stepStatus = e is PendingStepException
                         ? ScenarioExecutionStatus.StepDefinitionPending
-                        : ScenarioExecutionStatus.BindingError;
+                        : e is BindingException ?  ScenarioExecutionStatus.BindingError
+                        : GetStatusFromException(e);
                     state.StepExecutionContext.stepException = e;
                     result = Trigger.Obsolete;
                 }
@@ -549,6 +551,7 @@ namespace Reqnroll.Infrastructure
             };
             stepExecutionStateMachine.OnExecutingBeforeStepHookAsync = async (state) =>
             {
+                Trigger result = Trigger.BeforeStepHookExecuted;
                 try
                 {
                     // Both 'OnStepStartAsync' and 'ExecuteStepMatchAsync' can throw exceptions
@@ -558,10 +561,11 @@ namespace Reqnroll.Infrastructure
                 }
                 catch (Exception e)
                 {
+                    result = Trigger.BeforeStepHookException;
                     state.StepExecutionContext.stepStatus = (e is PendingStepException) ? ScenarioExecutionStatus.StepDefinitionPending : GetStatusFromException(e);
                     state.StepExecutionContext.stepException = e;
                 }
-                await stepExecutionStateMachine.FireAsync(Trigger.BeforeStepHookExecuted);
+                await stepExecutionStateMachine.FireAsync(result);
             };
             stepExecutionStateMachine.OnFiringStepStartedEventAsync = async (state) =>
             {
@@ -587,6 +591,7 @@ namespace Reqnroll.Infrastructure
                 {
                     state.StepExecutionContext.stepStatus = GetStatusFromException(e);
                     state.StepExecutionContext.stepException = e;
+                    state.StepExecutionContext.SuppressRethrowOfException = true;
                 }
                 await stepExecutionStateMachine.FireAsync(Trigger.BindingExecuted);
             };
@@ -601,14 +606,9 @@ namespace Reqnroll.Infrastructure
                         await OnSkipStepAsync();
                     }
                 }
-                catch (PendingStepException pendingStepException)
-                {
-                    state.StepExecutionContext.stepStatus = ScenarioExecutionStatus.StepDefinitionPending;
-                    state.StepExecutionContext.stepException = pendingStepException;
-                }
                 catch (Exception e)
                 {
-                    state.StepExecutionContext.stepStatus = GetStatusFromException(e);
+                    state.StepExecutionContext.stepStatus = e is PendingStepException ? ScenarioExecutionStatus.StepDefinitionPending : GetStatusFromException(e);
                     state.StepExecutionContext.stepException = e;
                 }
                 await stepExecutionStateMachine.FireAsync(Trigger.SkipHandlersExecuted);
@@ -644,7 +644,8 @@ namespace Reqnroll.Infrastructure
 
 
             await stepExecutionStateMachine.FireAsync(Trigger.Initialized);
-
+            if (executionState.StepExecutionContext.stepException != null && !executionState.StepExecutionContext.SuppressRethrowOfException)
+                throw executionState.StepExecutionContext.stepException;
 
         }
 
