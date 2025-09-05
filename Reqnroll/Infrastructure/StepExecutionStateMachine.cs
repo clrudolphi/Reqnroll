@@ -75,7 +75,7 @@ public class StepExecutionStateMachine
         // Configuration
         _machine.Configure(State.Initializing)
                 .Permit(Trigger.Initialized, State.FindingMatchingStepBinding)
-                // This is the * entry; OnEntryFromAsync is not needed for the initial trigger.
+                // This is the * entry; OnEntryAsync is not needed for the initial trigger.
                 ;
         _machine.Configure(State.FindingMatchingStepBinding)
                 .PermitDynamic(Trigger.MatchFound, () => (context.StepExecutionContext.stepStatus != ScenarioExecutionStatus.OK) ? State.FiringStepStartedEvent : State.CalculatingArguments)

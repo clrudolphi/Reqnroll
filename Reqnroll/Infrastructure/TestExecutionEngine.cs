@@ -505,7 +505,7 @@ namespace Reqnroll.Infrastructure
                     state.StepExecutionContext.stepStatus = e is MissingStepDefinitionException
                         ? ScenarioExecutionStatus.UndefinedStep
                         : ScenarioExecutionStatus.BindingError;
-                    state.StepExecutionContext.stepException = e;
+                    state.StepExecutionContext.stepException = e is MissingStepDefinitionException ? null : e;
                     state.StepExecutionContext.SuppressRethrowOfException = true;
                     result = Trigger.MatchNotFound;
                 }
@@ -523,6 +523,7 @@ namespace Reqnroll.Infrastructure
                 {
                     state.StepExecutionContext.stepStatus = (e is BindingException) ? ScenarioExecutionStatus.BindingError : GetStatusFromException(e);
                     state.StepExecutionContext.stepException = e;
+                    state.StepExecutionContext.SuppressRethrowOfException = !_reqnrollConfiguration.StopAtFirstError;
                     resuit = Trigger.ArgumentsFailed;
                 }
                 await stepExecutionStateMachine.FireAsync(resuit);
@@ -545,6 +546,7 @@ namespace Reqnroll.Infrastructure
                         : e is BindingException ?  ScenarioExecutionStatus.BindingError
                         : GetStatusFromException(e);
                     state.StepExecutionContext.stepException = e;
+                    state.StepExecutionContext.SuppressRethrowOfException = !_reqnrollConfiguration.StopAtFirstError;
                     result = Trigger.Obsolete;
                 }
                 await stepExecutionStateMachine.FireAsync(result);
@@ -562,8 +564,9 @@ namespace Reqnroll.Infrastructure
                 catch (Exception e)
                 {
                     result = Trigger.BeforeStepHookException;
-                    state.StepExecutionContext.stepStatus = (e is PendingStepException) ? ScenarioExecutionStatus.StepDefinitionPending : GetStatusFromException(e);
+                    state.StepExecutionContext.stepStatus = GetStatusFromException(e);
                     state.StepExecutionContext.stepException = e;
+                    state.StepExecutionContext.SuppressRethrowOfException = !_reqnrollConfiguration.StopAtFirstError;
                 }
                 await stepExecutionStateMachine.FireAsync(result);
             };
@@ -589,9 +592,12 @@ namespace Reqnroll.Infrastructure
                 }
                 catch (Exception e)
                 {
-                    state.StepExecutionContext.stepStatus = GetStatusFromException(e);
+                    state.StepExecutionContext.stepStatus = e is PendingStepException
+                        ? ScenarioExecutionStatus.StepDefinitionPending
+                        : e is BindingException ? ScenarioExecutionStatus.BindingError
+                        : GetStatusFromException(e);
                     state.StepExecutionContext.stepException = e;
-                    state.StepExecutionContext.SuppressRethrowOfException = true;
+                    state.StepExecutionContext.SuppressRethrowOfException = !_reqnrollConfiguration.StopAtFirstError;
                 }
                 await stepExecutionStateMachine.FireAsync(Trigger.BindingExecuted);
             };
