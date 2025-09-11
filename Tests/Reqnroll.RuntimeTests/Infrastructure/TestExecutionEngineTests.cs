@@ -1,5 +1,6 @@
 using FluentAssertions;
 using Moq;
+using Paramore.Brighter;
 using Reqnroll.Analytics;
 using Reqnroll.Bindings;
 using Reqnroll.Bindings.Reflection;
@@ -9,12 +10,15 @@ using Reqnroll.Configuration;
 using Reqnroll.ErrorHandling;
 using Reqnroll.Events;
 using Reqnroll.Infrastructure;
+using Reqnroll.Infrastructure.StepExecBrighter;
+using Reqnroll.Infrastructure.StepExecBrighter.Handlers;
 using Reqnroll.Plugins;
 using Reqnroll.TestFramework;
 using Reqnroll.Tracing;
 using Reqnroll.UnitTestProvider;
 using System;
 using System.Collections.Generic;
+using System.ComponentModel;
 using System.Globalization;
 using System.Linq;
 using System.Reflection;
@@ -54,7 +58,7 @@ public partial class TestExecutionEngineTests
     private readonly Mock<ITestThreadExecutionEventPublisher> _testThreadExecutionEventPublisher;
     private readonly Mock<IStepArgumentTypeConverter> _stepArgumentTypeConverterMock;
     private readonly Mock<IUnitTestRuntimeProvider> _unitTestRuntimeProviderStub;
-
+    private readonly IBrighterCommandProcessor _brighterCommandProcessor;
     private readonly List<IHookBinding> _beforeScenarioEvents;
     private readonly List<IHookBinding> _afterScenarioEvents;
     private readonly List<IHookBinding> _beforeStepEvents;
@@ -88,6 +92,19 @@ public partial class TestExecutionEngineTests
         _featureContainer = new ObjectContainer(_testThreadContainer);
         _scenarioContainer = new ObjectContainer(_featureContainer);
         _testRunContext = new DefaultTestRunContext(_globalContainer, new Mock<ITestRunSettingsProvider>().Object);
+
+        //Experimental: types for Brighter handlers
+        _globalContainer.RegisterTypeAs<BrighterCommandProcessor, IBrighterCommandProcessor>();
+        _globalContainer.RegisterTypeAs<CalculateArgumentsHandler<ExecuteStepCommand>, CalculateArgumentsHandler<ExecuteStepCommand>>();
+        _globalContainer.RegisterTypeAs<FindMatchHandler<ExecuteStepCommand>, FindMatchHandler<ExecuteStepCommand>>();
+        _globalContainer.RegisterTypeAs<ObsoleteHandler<ExecuteStepCommand>, ObsoleteHandler<ExecuteStepCommand>>();
+        _globalContainer.RegisterTypeAs<PreambleHandler<ExecuteStepCommand>, PreambleHandler<ExecuteStepCommand>>();
+        _globalContainer.RegisterTypeAs<StepEventsHandler<ExecuteStepCommand>, StepEventsHandler<ExecuteStepCommand>>();
+        _globalContainer.RegisterTypeAs<StepHooksHandler<ExecuteStepCommand>, StepHooksHandler<ExecuteStepCommand>>();
+        _globalContainer.RegisterTypeAs<TraceHandler<ExecuteStepCommand>, TraceHandler<ExecuteStepCommand>>();
+        _globalContainer.RegisterFactoryAs<InvokeHandler>(() => new InvokeHandler());
+        _globalContainer.RegisterTypeAs<HandlerFactory, IAmAHandlerFactoryAsync>();
+        _brighterCommandProcessor = _globalContainer.Resolve<IBrighterCommandProcessor>();
 
         _beforeScenarioEvents = new List<IHookBinding>();
         _afterScenarioEvents = new List<IHookBinding>();
@@ -178,7 +195,8 @@ public partial class TestExecutionEngineTests
             _testPendingMessageFactory,
             _testUndefinedMessageFactory,
             _testObjectResolverMock.Object,
-            _testRunContext);
+            _testRunContext,
+            _brighterCommandProcessor);
     }
 
     private Mock<IStepDefinitionBinding> RegisterStepDefinition()

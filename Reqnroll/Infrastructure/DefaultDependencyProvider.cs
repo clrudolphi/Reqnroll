@@ -1,4 +1,5 @@
 using Gherkin.CucumberMessages;
+using Paramore.Brighter;
 using Reqnroll.Analytics;
 using Reqnroll.Analytics.AppInsights;
 using Reqnroll.Analytics.UserId;
@@ -21,6 +22,8 @@ using Reqnroll.Formatters.Message;
 using Reqnroll.Formatters.PayloadProcessing.Cucumber;
 using Reqnroll.Formatters.PubSub;
 using Reqnroll.Formatters.RuntimeSupport;
+using Reqnroll.Infrastructure.StepExecBrighter;
+using Reqnroll.Infrastructure.StepExecBrighter.Handlers;
 using Reqnroll.PlatformCompatibility;
 using Reqnroll.Plugins;
 using Reqnroll.TestFramework;
@@ -28,6 +31,7 @@ using Reqnroll.Time;
 using Reqnroll.Tracing;
 using Reqnroll.Utils;
 using System;
+using System.Runtime.CompilerServices;
 
 namespace Reqnroll.Infrastructure
 {
@@ -133,6 +137,18 @@ namespace Reqnroll.Infrastructure
             container.RegisterTypeAs<TestCaseExecutionTrackerFactory, ITestCaseExecutionTrackerFactory>();
             container.RegisterFactoryAs<IMessagePublisher>(() => container.Resolve<ICucumberMessageBroker>());
             container.RegisterTypeAs<StepTrackerFactory, IStepTrackerFactory>();
+
+            //Experimental: types for Brighter handlers
+            container.RegisterTypeAs<BrighterCommandProcessor, IBrighterCommandProcessor>();
+            container.RegisterTypeAs<HandlerFactory, IAmAHandlerFactoryAsync>();
+            container.RegisterTypeAs<CalculateArgumentsHandler<ExecuteStepCommand>, CalculateArgumentsHandler<ExecuteStepCommand>>();
+            container.RegisterTypeAs<FindMatchHandler<ExecuteStepCommand>,  FindMatchHandler<ExecuteStepCommand>>();
+            container.RegisterTypeAs<ObsoleteHandler<ExecuteStepCommand>,  ObsoleteHandler<ExecuteStepCommand>>();
+            container.RegisterTypeAs<PreambleHandler<ExecuteStepCommand>, PreambleHandler<ExecuteStepCommand>>();
+            container.RegisterTypeAs<StepEventsHandler<ExecuteStepCommand>,  StepEventsHandler<ExecuteStepCommand>>();
+            container.RegisterTypeAs<StepHooksHandler<ExecuteStepCommand>, StepHooksHandler<ExecuteStepCommand>>();
+            container.RegisterTypeAs<TraceHandler<ExecuteStepCommand>,  TraceHandler<ExecuteStepCommand>>();
+            container.RegisterFactoryAs<InvokeHandler>(() => new  InvokeHandler());
         }
 
         public virtual void RegisterTestThreadContainerDefaults(ObjectContainer testThreadContainer)
